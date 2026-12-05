@@ -34,11 +34,18 @@ def init_connection():
 
 supabase = init_connection()
 
+def paginar(consulta):
+    filas = []
+    while True:
+        lote = consulta().range(len(filas), len(filas)+499).execute().data or []
+        if not lote: return filas
+        filas.extend(lote)
+
 # --- 3. NUEVO MOTOR ANTI-CUELGUES ---
 @st.cache_data(show_spinner=False, ttl=180)
 def cargar_todo():
     try:
-        inv = supabase.table("inventario").select("*").execute().data
+        inv = paginar(lambda: supabase.table("inventario").select("*").order("sku"))
         ped = supabase.table("pedidos").select("*").order("id_pedido", desc=True).limit(500).execute().data
         prov = supabase.table("pedidos").select("*").eq("medio", "PROV").neq("estado", "ENTREGADO").neq("estado", "ANULADO").neq("estado", "DEVOLUCION").execute().data
         
@@ -138,13 +145,15 @@ with col_tit:
     st.title("Panel de Control Go")
 
 # ¡AQUÍ ESTÁ EL TRUCO! Intercambiamos el orden visual de tab2 y tab1 para que Rutas abra primero.
-tab2, tab1, tab3, tab4, tab5, tab6, tab7 = st.tabs([
-    "🚚 Rutas por Día", "📝 Agendar Pedidos", "✏️ Editar Pedidos", 
-    "📊 Maestro de Inventario", "📦 Shalom (Provincias)", "📥 Ingreso Mercadería", "📈 Resumen del Día"
-])
+secciones = {2:"🚚 Rutas por Día",1:"📝 Agendar Pedidos",3:"✏️ Editar Pedidos",4:"📊 Maestro de Inventario",5:"📦 Shalom (Provincias)",6:"📥 Ingreso Mercadería",7:"📈 Resumen del Día",8:"🔎 Consultar Stock"}
+seccion = st.selectbox("Módulo", list(secciones), format_func=secciones.get)
+movil = st.toggle("Vista celular", value=False)
+if st.button("Actualizar datos", key="refresh_global"):
+    cargar_todo.clear()
+    st.rerun()
 
 # --- PESTAÑA 1: AGENDAR ---
-with tab1:
+if seccion == 1:
     st.header("Ingreso de ventas")
     
     if 'msg_exito' in st.session_state:
@@ -172,20 +181,44 @@ with tab1:
     df_base['fecha_entrega'] = pd.to_datetime(df_base['fecha_entrega'], errors='coerce')
     df_base['monto'] = pd.to_numeric(df_base['monto'], errors='coerce')
     
-    df_editado = st.data_editor(
-        df_base, 
-        num_rows="dynamic",
-        key=f"editor_pedidos_{st.session_state['limpiador_tab1']}",
-        column_config={
-            "fecha_pedido": st.column_config.DateColumn("Fecha Pedido", format="YYYY-MM-DD"),
-            "fecha_entrega": st.column_config.DateColumn("Fecha Entrega", format="YYYY-MM-DD"),
-            "medio": st.column_config.SelectboxColumn("Medio", options=opciones_medio),
-            "monto": st.column_config.NumberColumn("Monto", format="S/ %.2f"),
-            "business": st.column_config.SelectboxColumn("Business", options=opciones_business),
-        },
-        use_container_width=True
-    )
+    if movil:
+        hoy = datetime.date.fromisoformat(obtener_fecha_peru())
+        fp = st.date_input('Fecha pedido',hoy)
+        fe = st.date_input('Fecha entrega',hoy)
+        nombre = st.text_input('Nombre')
+        celular = st.text_input('Celular')
+        distrito = st.text_input('Distrito')
+        medio = st.selectbox('Medio',opciones_medio)
+        monto = st.number_input('Monto',min_value=0.0)
+        direccion = st.text_area('Dirección')
+        producto = st.text_input('Productos (SKU y cantidades)')
+        business = st.selectbox('Business',opciones_business)
+        observaciones = st.text_area('Observaciones')
+        df_editado = pd.DataFrame([[fp,fe,nombre,celular,distrito,medio,monto,direccion,producto,business,observaciones]],columns=columnas_base) if nombre.strip() and producto.strip() else pd.DataFrame(columns=columnas_base)
+    else:
+        df_editado = st.data_editor(
+            df_base, 
+            num_rows="dynamic",
+            key=f"editor_pedidos_{st.session_state['limpiador_tab1']}",
+            column_config={
+                "fecha_pedido": st.column_config.DateColumn("Fecha Pedido", format="YYYY-MM-DD"),
+                "fecha_entrega": st.column_config.DateColumn("Fecha Entrega", format="YYYY-MM-DD"),
+                "medio": st.column_config.SelectboxColumn("Medio", options=opciones_medio),
+                "monto": st.column_config.NumberColumn("Monto", format="S/ %.2f"),
+                "business": st.column_config.SelectboxColumn("Business", options=opciones_business),
+            },
+            use_container_width=True
+        )
     
+    catalogo_previo = {x['sku']:x for x in inv_global}
+    previa = []
+    for _, fila in df_editado.dropna(subset=['nombre','producto']).iterrows():
+        for art in decodificar_productos(fila['producto']):
+            item = catalogo_previo.get(art['sku'], {})
+            previa.append({'Pedido':fila['nombre'],'SKU':art['sku'],'Producto':item.get('nombre','NO EXISTE'),'Cantidad':art['cant'],'Stock':item.get('stock_actual')})
+    if previa:
+        st.subheader('Verificación antes de registrar')
+        st.dataframe(pd.DataFrame(previa),hide_index=True,use_container_width=True)
     if st.button("Registrar Pedidos"):
         df_limpio = df_editado.dropna(subset=['nombre', 'producto'], how='any').copy()
         if not df_limpio.empty:
@@ -214,6 +247,10 @@ with tab1:
                 
                 articulos_pedidos = decodificar_productos(producto)
                 skus_invalidos = [art['sku'] for art in articulos_pedidos if art['sku'] not in inventario_db]
+                if not articulos_pedidos or any(a["cant"] <= 0 for a in articulos_pedidos):
+                    errores_registro.append(f"{nombre}: productos o cantidades inválidos.")
+                    pedidos_malos_df.append(row.to_dict())
+                    continue
                 if skus_invalidos:
                     errores_registro.append(f"❌ **{nombre}**: El SKU no existe ({', '.join(skus_invalidos)}).")
                     pedidos_malos_df.append(row.to_dict())
@@ -283,7 +320,7 @@ with tab1:
             st.warning("⚠️ Tabla vacía.")
 
 # --- PESTAÑA 2: RUTAS ---
-with tab2:
+if seccion == 2:
     st.header("Torre de Control de Despachos")
     if ped_global is not None:
         df_todos = pd.DataFrame(ped_global)
@@ -300,12 +337,17 @@ with tab2:
             except: index_hoy = len(lista_fechas) - 1
             
             fecha_filtro = st.selectbox("📅 Fecha de ruta:", options=lista_fechas, index=index_hoy)
+            fecha_elegida = st.date_input("Consultar otra fecha", parse_fecha(fecha_filtro).date())
+            fecha_filtro = str(fecha_elegida)
+            rutas = paginar(lambda: supabase.table('pedidos').select('*').eq('fecha_entrega',fecha_filtro).order('id_pedido'))
+            repro = paginar(lambda: supabase.table('pedidos').select('*').eq('estado','REPROGRAMADO').order('id_pedido'))
+            df_todos = pd.DataFrame(list({p['id_pedido']:p for p in rutas+repro}.values()),columns=df_todos.columns)
             medios_seleccionados = st.multiselect("Courier:", options=opciones_medio, default=opciones_medio)
             
             if medios_seleccionados:
-                columnas = st.columns(2)
+                columnas = st.columns(1 if movil else 2)
                 for i, medio in enumerate(medios_seleccionados):
-                    with columnas[i % 2]:
+                    with columnas[i % len(columnas)]:
                         filtro_medio = df_todos['medio'] == medio
                         filtro_fecha = (df_todos['fecha_entrega'] == fecha_filtro) | (df_todos['estado'] == "REPROGRAMADO")
                         df_medio = df_todos[filtro_medio & filtro_fecha].copy()
@@ -315,6 +357,26 @@ with tab2:
                             st.markdown(f"### 🚚 {medio} ({pedidos_armados}/{len(df_medio)} listos)")
                             df_medio = df_medio.sort_values(by="id_pedido", ascending=False)
                             
+                            if movil:
+                                for _, pedido in df_medio.iterrows():
+                                    pid = pedido['id_pedido']
+                                    with st.container(border=True):
+                                        st.write(f"**{pid} · {pedido['estado']}**")
+                                        st.write(f"{pedido['nombre']} · {pedido['distrito']}")
+                                        st.write(str(pedido['producto']))
+                                        articulos = decodificar_productos(pedido['producto'])
+                                        catalogo = {x['sku']:x['nombre'] for x in inv_global}
+                                        if pedido['estado'] == 'POR ARMAR':
+                                            verificados = [st.checkbox(f"{a['cant']} × {a['sku']} — {catalogo.get(a['sku'],'')}", key=f"check_{pid}_{j}") for j,a in enumerate(articulos)]
+                                            if st.button('Marcar armado',key=f'armar_{pid}',disabled=not verificados or not all(verificados)):
+                                                supabase.table('pedidos').update({'estado':'ARMADO'}).eq('id_pedido',pid).eq('estado','POR ARMAR').execute()
+                                                cargar_todo.clear()
+                                                st.rerun()
+                                        with st.expander('Datos de entrega'):
+                                            st.write(str(pedido['direccion']))
+                                            st.write(str(pedido['celular']))
+                                            st.write(str(pedido['observaciones']))
+                                continue
                             df_estilo = df_medio[['id_pedido', 'estado', 'nombre', 'celular', 'distrito', 'monto', 'direccion', 'producto', 'business']].style.apply(resaltar_estados, axis=1)
                             
                             altura_dinamica = min(500, (len(df_medio) * 35) + 40)
@@ -403,7 +465,7 @@ with tab2:
             st.info("Aún no hay pedidos registrados.")
 
 # --- PESTAÑA 3: EDITAR ---
-with tab3:
+if seccion == 3:
     st.header("✏️ Editar Pedidos")
 
     # =========================================================
@@ -923,7 +985,7 @@ with tab3:
                             f"❌ Error al eliminar: {e}"
                         )
 # --- PESTAÑA 4: INVENTARIO ---
-with tab4:
+if seccion == 4:
     st.header("📊 Inventario")
     if inv_global is not None:
         df_inv = pd.DataFrame(inv_global)
@@ -956,8 +1018,15 @@ with tab4:
                     df_il['costo'] = pd.to_numeric(df_il['costo'], errors='coerce').fillna(0.0)
                 
                 try:
-                    supabase.table("inventario").delete().neq("sku", "BORRAR_TODO").execute()
-                    supabase.table("inventario").insert(df_il.to_dict('records')).execute()
+                    original = {x['sku']: x for x in inv_global}
+                    for registro in df_il.to_dict('records'):
+                        sku = registro['sku']
+                        if sku in original:
+                            cambios = {k:v for k,v in registro.items() if k not in ('sku','costo') and str(v) != str(original[sku].get(k) if original[sku].get(k) is not None else '')}
+                            if cambios:
+                                supabase.table("inventario").update(cambios).eq("sku",sku).execute()
+                        else:
+                            supabase.table("inventario").insert(registro).execute()
                     st.success("✅ Actualizado de forma segura. Costos protegidos.")
                     cargar_todo.clear()
                     st.rerun()
@@ -991,7 +1060,7 @@ with tab4:
                 st.success("✅ Todo tu inventario activo está por encima del nivel mínimo. ¡No hay urgencias de compra!")
 
 # --- PESTAÑA 5: SHALOM ---
-with tab5:
+if seccion == 5:
     st.header("📦 Control Shalom")
     if ped_global is not None:
         df_prov = pd.DataFrame(ped_global)
@@ -1035,7 +1104,7 @@ with tab5:
             st.info("No hay pedidos registrados.")
 
 # --- PESTAÑA 6: INGRESO ---
-with tab6:
+if seccion == 6:
     st.header("📥 Ingreso de Mercadería")
     if inv_global is not None:
         inv_db = {item['sku']: item for item in inv_global} if inv_global else {}
@@ -1055,7 +1124,7 @@ with tab6:
             if not df_v.empty:
                 df_v['sku'] = df_v['sku'].astype(str).str.strip()
                 df_v['cantidad'] = pd.to_numeric(df_v['cantidad'], errors='coerce').fillna(0).astype(int)
-                df_v = df_v[df_v['cantidad'] > 0]
+                df_v = df_v[df_v['cantidad'] > 0].groupby('sku', as_index=False)['cantidad'].sum()
                 nombres = [inv_db[s]['nombre'] if s in inv_db else "❌ NO EXISTE" for s in df_v['sku']]
                 df_v['Producto'] = nombres
                 st.dataframe(df_v[['sku', 'Producto', 'cantidad']], use_container_width=True, hide_index=True)
@@ -1093,7 +1162,7 @@ with tab6:
             fecha_historial = st.date_input("📅 Consultar fecha:", fecha_peru_hoy)
         
         try:
-            historial_db = supabase.table("historial_ingresos").select("*").order("fecha", desc=True).limit(2000).execute().data
+            historial_db = paginar(lambda: supabase.table("historial_ingresos").select("*").gte("fecha",str(fecha_historial)).lt("fecha",str(fecha_historial + datetime.timedelta(days=1))).order("fecha",desc=True))
             if historial_db:
                 df_historial = pd.DataFrame(historial_db)
                 df_historial['fecha_corta'] = pd.to_datetime(df_historial['fecha']).dt.date
@@ -1111,8 +1180,9 @@ with tab6:
             st.warning("⚠️ Recuerda crear la tabla 'historial_ingresos' en Supabase para que este cuadro funcione.")
 
 # --- PESTAÑA 7: RESUMEN ---
-with tab7:
+if seccion == 7:
     st.header("📈 Resumen del Día")
+    st.caption("Stock actual y unidades agendadas; stock inicial no reconstruible sin Kardex.")
     if ped_global is not None and inv_global is not None:
         hoy_str = obtener_fecha_peru()
         st.markdown(f"### 📅 Fecha: **{hoy_str}**")
@@ -1120,7 +1190,7 @@ with tab7:
             cargar_todo.clear()
             st.rerun()
         
-        df_hoy = pd.DataFrame(ped_global)
+        df_hoy = pd.DataFrame(paginar(lambda: supabase.table("pedidos").select("*").eq("fecha_pedido",hoy_str).order("id_pedido")))
         if not df_hoy.empty:
             df_hoy = df_hoy[(df_hoy['fecha_pedido'] == hoy_str) & (~df_hoy['estado'].isin(["ANULADO", "DEVOLUCION"]))]
             st.metric("📦 Pedidos Efectivos Hoy", len(df_hoy))
@@ -1132,7 +1202,23 @@ with tab7:
                 
                 if v_skus:
                     inv_dict = {i['sku']: i for i in inv_global} if inv_global else {}
-                    rep = [{"SKU": s, "Producto": inv_dict.get(s, {}).get('nombre', '⚠️ NO ENCONTRADO'), "Inicial": inv_dict.get(s, {}).get('stock_actual', 0) + c, "Vendidas": c, "Final": inv_dict.get(s, {}).get('stock_actual', 0)} for s, c in v_skus.items()]
+                    rep = [{"SKU": s, "Producto": inv_dict.get(s, {}).get('nombre', '⚠️ NO ENCONTRADO'), "Vendidas": c, "Final": inv_dict.get(s, {}).get('stock_actual', 0)} for s, c in v_skus.items()]
                     st.dataframe(pd.DataFrame(rep).sort_values("Vendidas", ascending=False).reset_index(drop=True), use_container_width=True)
         else:
             st.info("No hay pedidos para resumir.")
+if seccion == 8:
+    st.header("Consulta rápida de stock")
+    buscar_stock = st.text_input("SKU o nombre").strip().lower()
+    solo_bajo = st.checkbox("Solo stock bajo")
+    resultados = [x for x in inv_global if buscar_stock in (str(x.get('sku',''))+' '+str(x.get('nombre',''))).lower() and (not solo_bajo or (x.get('stock_actual') or 0) <= (x.get('stock_minimo') or 0))]
+    st.caption(f"{len(resultados)} coincidencias")
+    if movil:
+        for x in resultados[:50]:
+            with st.container(border=True):
+                st.write(f"**{x['sku']} — {x.get('nombre','')}**")
+                st.metric('Disponible',x.get('stock_actual',0))
+                st.caption(f"Mínimo: {x.get('stock_minimo')} · Ideal: {x.get('stock_ideal')}")
+        if len(resultados)>50: st.info('Escribe un SKU para reducir los resultados.')
+    else:
+        st.dataframe(pd.DataFrame(resultados).reindex(columns=['sku','nombre','stock_actual','stock_minimo','stock_ideal','precio']),hide_index=True,use_container_width=True)
+

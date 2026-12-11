@@ -175,8 +175,9 @@ if seccion == 1:
         
     df_base['fecha_pedido'] = pd.to_datetime(df_base['fecha_pedido'], errors='coerce')
     df_base['fecha_entrega'] = pd.to_datetime(df_base['fecha_entrega'], errors='coerce')
-    df_base['monto'] = pd.to_numeric(df_base['monto'], errors='coerce')
-    
+    if 'msg_alertas' in st.session_state:
+        for alerta in st.session_state['msg_alertas']:
+            st.warning(alerta)
         del st.session_state['msg_alertas']
 
     st.write("Copia de tu Excel y pega directo en la primera celda.")

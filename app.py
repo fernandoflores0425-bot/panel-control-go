@@ -141,13 +141,8 @@ with col_logo:
         st.image("logo.png", width=60) 
     except:
         st.write("📦") 
-with col_tit:
-    st.title("Panel de Control Go")
-
-# ¡AQUÍ ESTÁ EL TRUCO! Intercambiamos el orden visual de tab2 y tab1 para que Rutas abra primero.
-secciones = {2:"🚚 Rutas por Día",1:"📝 Agendar Pedidos",3:"✏️ Editar Pedidos",4:"📊 Maestro de Inventario",5:"📦 Shalom (Provincias)",6:"📥 Ingreso Mercadería",7:"📈 Resumen del Día",8:"🔎 Consultar Stock"}
-seccion = st.selectbox("Módulo", list(secciones), format_func=secciones.get)
-movil = st.toggle("Vista celular", value=False)
+    seccion = st.radio("Módulo", list(secciones), index=list(secciones).index(st.session_state["modulo_activo"]), format_func=secciones.get, horizontal=True, label_visibility="collapsed", key="nav_pc")
+st.session_state["modulo_activo"] = seccion
 if st.button("Actualizar datos", key="refresh_global"):
     cargar_todo.clear()
     st.rerun()
@@ -155,6 +150,7 @@ if st.button("Actualizar datos", key="refresh_global"):
 # --- PESTAÑA 1: AGENDAR ---
 if seccion == 1:
     st.header("Ingreso de ventas")
+    st.caption("⚠️ **Recuerda:** verifica las cantidades solicitadas por el cliente antes de agendar el pedido.")
     
     if 'msg_exito' in st.session_state:
         st.success(st.session_state['msg_exito'])
@@ -164,6 +160,23 @@ if seccion == 1:
         del st.session_state['msg_errores']
     if 'msg_alertas' in st.session_state:
         for alerta in st.session_state['msg_alertas']: st.warning(alerta)
+        del st.session_state['msg_alertas']
+
+    st.write("Copia de tu Excel y pega directo en la primera celda.")
+    
+    columnas_base = ["fecha_pedido", "fecha_entrega", "nombre", "celular", "distrito", "medio", "monto", "direccion", "producto", "business", "observaciones"]
+    
+    if st.session_state['filas_erroneas']:
+        df_previo = pd.DataFrame(st.session_state['filas_erroneas'])[columnas_base]
+        df_vacias = pd.DataFrame(index=range(10), columns=columnas_base)
+        df_base = pd.concat([df_previo, df_vacias], ignore_index=True)
+    else:
+        df_base = pd.DataFrame(index=range(15), columns=columnas_base)
+        
+    df_base['fecha_pedido'] = pd.to_datetime(df_base['fecha_pedido'], errors='coerce')
+    df_base['fecha_entrega'] = pd.to_datetime(df_base['fecha_entrega'], errors='coerce')
+    df_base['monto'] = pd.to_numeric(df_base['monto'], errors='coerce')
+    
         del st.session_state['msg_alertas']
 
     st.write("Copia de tu Excel y pega directo en la primera celda.")

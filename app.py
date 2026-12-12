@@ -197,17 +197,18 @@ if seccion == 1:
     
     if movil:
         hoy = datetime.date.fromisoformat(obtener_fecha_peru())
-        fp = st.date_input('Fecha pedido',hoy)
-        fe = st.date_input('Fecha entrega',hoy)
-        nombre = st.text_input('Nombre')
-        celular = st.text_input('Celular')
-        distrito = st.text_input('Distrito')
-        medio = st.selectbox('Medio',opciones_medio)
-        monto = st.number_input('Monto',min_value=0.0)
-        direccion = st.text_area('Dirección')
-        producto = st.text_input('Productos (SKU y cantidades)')
-        business = st.selectbox('Business',opciones_business)
-        observaciones = st.text_area('Observaciones')
+        clave_movil = f"pedido_movil_{st.session_state.get('limpiador_movil', 0)}"
+        fp = st.date_input('Fecha pedido',hoy, key=f"{clave_movil}_fp")
+        fe = st.date_input('Fecha entrega',hoy, key=f"{clave_movil}_fe")
+        nombre = st.text_input('Nombre', key=f"{clave_movil}_nombre")
+        celular = st.text_input('Celular', key=f"{clave_movil}_celular")
+        distrito = st.text_input('Distrito', key=f"{clave_movil}_distrito")
+        medio = st.selectbox('Medio',opciones_medio, key=f"{clave_movil}_medio")
+        monto = st.number_input('Monto',min_value=0.0, key=f"{clave_movil}_monto")
+        direccion = st.text_area('Dirección', key=f"{clave_movil}_direccion")
+        producto = st.text_input('Productos (SKU y cantidades)', key=f"{clave_movil}_producto")
+        business = st.selectbox('Business',opciones_business, key=f"{clave_movil}_business")
+        observaciones = st.text_area('Observaciones', key=f"{clave_movil}_observaciones")
         df_editado = pd.DataFrame([[fp,fe,nombre,celular,distrito,medio,monto,direccion,producto,business,observaciones]],columns=columnas_base) if nombre.strip() and producto.strip() else pd.DataFrame(columns=columnas_base)
     else:
         df_editado = st.data_editor(
@@ -321,8 +322,12 @@ if seccion == 1:
                         elif nuevo_stock <= stock_minimo: alertas_stock.append(f"🔔 '{sku}' al límite ({nuevo_stock}).")
                             
                     st.session_state['msg_exito'] = f"✅ ¡{len(nuevos_registros)} pedidos registrados!"
+                    if movil:
+                        st.session_state['limpiador_movil'] = st.session_state.get('limpiador_movil', 0) + 1
                 except Exception as e:
-                    st.error(f"❌ Error guardando: {e}")
+                    st.error(f"❌ Error guardando: {e}. Verifica si el pedido ya existe antes de reintentar.")
+                    cargar_todo.clear()
+                    st.stop()
                     
             st.session_state['msg_errores'] = errores_registro
             st.session_state['msg_alertas'] = alertas_stock
@@ -1132,18 +1137,26 @@ if seccion == 6:
                 key=f"editor_ingresos_{st.session_state['limpiador_ingreso']}"
             )
             
-        df_v = df_in.dropna(subset=['sku', 'cantidad']).copy()
-        
+        # Vista de verificación en el orden exacto de captura, incluso sin cantidad.
+        df_previa = df_in.dropna(subset=['sku']).copy()
+        df_previa['sku'] = df_previa['sku'].astype(str).str.strip()
+        df_previa = df_previa[df_previa['sku'] != ''].copy()
+        df_previa['Producto'] = df_previa['sku'].map(lambda sku: inv_db.get(sku, {}).get('nombre', '❌ NO EXISTE'))
+        df_previa['cantidad'] = pd.to_numeric(df_previa['cantidad'], errors='coerce')
         with c2:
-            if not df_v.empty:
-                df_v['sku'] = df_v['sku'].astype(str).str.strip()
-                df_v['cantidad'] = pd.to_numeric(df_v['cantidad'], errors='coerce').fillna(0).astype(int)
-                df_v = df_v[df_v['cantidad'] > 0].groupby('sku', as_index=False)['cantidad'].sum()
-                nombres = [inv_db[s]['nombre'] if s in inv_db else "❌ NO EXISTE" for s in df_v['sku']]
-                df_v['Producto'] = nombres
-                st.dataframe(df_v[['sku', 'Producto', 'cantidad']], use_container_width=True, hide_index=True)
-                
-                if "❌ NO EXISTE" not in nombres and st.button("💾 Ingresar Stock", use_container_width=True):
+            if not df_previa.empty:
+                st.dataframe(df_previa[['sku', 'Producto', 'cantidad']], use_container_width=True, hide_index=True)
+                cantidades = df_previa['cantidad']
+                validas = cantidades.notna() & (cantidades > 0) & (cantidades % 1 == 0)
+                conocidos = df_previa['sku'].isin(inv_db)
+                listo = bool(validas.all() and conocidos.all())
+                if not listo:
+                    st.caption('Completa las cantidades enteras positivas y verifica los SKU antes de guardar.')
+                # Consolidar solo para guardar; conservar el orden de primera aparición.
+                df_v = df_previa[validas & conocidos].copy()
+                df_v['cantidad'] = df_v['cantidad'].astype(int)
+                df_v = df_v.groupby('sku', as_index=False, sort=False).agg({'cantidad':'sum', 'Producto':'first'})
+                if st.button("💾 Ingresar Stock", use_container_width=True, disabled=not listo):
                     try:
                         hora_actual = obtener_fecha_peru("%Y-%m-%d %H:%M:%S")
                         registros_historial = []

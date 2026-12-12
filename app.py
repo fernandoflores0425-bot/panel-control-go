@@ -1209,6 +1209,47 @@ if seccion == 6:
 # --- PESTAÑA 7: RESUMEN ---
 if seccion == 7:
     st.header("📈 Resumen del Día")
+    # Avance comercial mensual: solo ventas, sin costos ni márgenes.
+    st.subheader("🎯 Avance comercial mensual")
+    try:
+        hoy_mes = datetime.date.fromisoformat(obtener_fecha_peru())
+        inicio_mes = hoy_mes.replace(day=1)
+        pedidos_mes = paginar(lambda: supabase.table("pedidos")
+            .select("id_pedido,business,medio,monto,observaciones,estado,fecha_pedido")
+            .in_("business", ["WGO", "MGO"])
+            .gte("fecha_pedido", inicio_mes.isoformat())
+            .lt("fecha_pedido", (hoy_mes + datetime.timedelta(days=1)).isoformat())
+            .order("id_pedido"))
+        totales_mes = {"WGO": 0.0, "MGO": 0.0}
+        for pedido in {p['id_pedido']: p for p in pedidos_mes}.values():
+            if pedido.get("estado") in ("ANULADO", "DEVOLUCION"):
+                continue
+            monto_mes = float(pedido.get("monto") or 0)
+            if pedido.get("medio") != "PROV":
+                ad = re.search(r'adelanto\s*:?\s*(\d+(?:\.\d+)?)', str(pedido.get("observaciones") or "").lower())
+                if ad:
+                    monto_mes += float(ad.group(1))
+            totales_mes[pedido["business"]] += monto_mes
+        total_mes = round(sum(totales_mes.values()), 2)
+        rangos_mes = [(10000, 2), (12000, 4), (15000, 5), (20000, 7)]
+        siguiente = next((limite for limite, tasa in rangos_mes if total_mes < limite), None)
+        tasa_actual = next((tasa for limite, tasa in rangos_mes if total_mes < limite), 8)
+        progreso = max(0, min(100, total_mes / siguiente * 100)) if siguiente else 100
+        detalle = (f"Faltan <b>S/ {siguiente-total_mes:,.2f}</b> para llegar a S/ {siguiente:,.0f}" if siguiente else "¡Alcanzaron el tramo superior!")
+        st.markdown(f"""
+<div style="background:linear-gradient(125deg,#073b45,#087f8c);color:white;border-radius:18px;padding:22px;margin:8px 0 14px;box-shadow:0 4px 14px #0002;">
+<div style="font-size:13px;letter-spacing:1px;color:#c4f5f2;">VENTAS ACUMULADAS DEL MES</div>
+<div style="font-size:clamp(28px,5vw,44px);font-weight:800;line-height:1.3;">S/ {total_mes:,.2f}</div>
+<div style="font-size:12px;color:#d2eeef;">{inicio_mes:%d/%m/%Y} – {hoy_mes:%d/%m/%Y}</div>
+<div style="margin:18px 0 8px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;font-size:14px;"><span>Comisión del tramo: <b>{tasa_actual}%</b></span><b>{progreso:.1f}%</b></div>
+<div role="progressbar" aria-valuenow="{progreso:.1f}" aria-valuemin="0" aria-valuemax="100" style="height:12px;background:#ffffff35;border-radius:12px;overflow:hidden;"><div style="height:100%;width:{progreso:.2f}%;background:#65f4cb;border-radius:12px;"></div></div>
+<div style="margin-top:12px;font-size:15px;">{detalle}</div>
+</div>
+""", unsafe_allow_html=True)
+        st.caption("Avance de pedidos registrados, sin anulados ni devoluciones. Incluye pedidos pendientes; la comisión definitiva se liquida sobre ventas entregadas y cobradas. Las tasas se aplican solo al importe de cada tramo.")
+    except Exception:
+        st.warning("No se pudo consultar el avance mensual. Intenta actualizar los datos.")
+    st.divider()
     st.caption("Stock actual y unidades agendadas; stock inicial no reconstruible sin Kardex.")
     if ped_global is not None and inv_global is not None:
         hoy_str = obtener_fecha_peru()
@@ -1248,4 +1289,3 @@ if seccion == 8:
         if len(resultados)>50: st.info('Escribe un SKU para reducir los resultados.')
     else:
         st.dataframe(pd.DataFrame(resultados).reindex(columns=['sku','nombre','stock_actual','stock_minimo','stock_ideal','precio']),hide_index=True,use_container_width=True)
-
